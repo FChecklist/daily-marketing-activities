@@ -1,0 +1,8 @@
+email,name,company,segment,source_url
+HR@oak-hoa.example.invalid,Fake One,Oak HOA,hoa_us,https://src.invalid/1
+jane.doe@oak-hoa.example.invalid,Jane Fake,Oak HOA,hoa_us,https://src.invalid/1
+admin@oak-hoa.example.invalid,,Oak HOA,hoa_us,
+hr@oak-hoa.example.invalid,Dup Of One,,hoa_us,
+someone@mailinator.com,Spam,,other,
+not-an-email,Broken,,other,
+admin@ca-firm.example.invalid,Fake CA,Fake CA LLP,ca_india,
