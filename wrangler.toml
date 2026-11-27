@@ -1,0 +1,9 @@
+name = "dailymarketingactivities"
+compatibility_date = "2026-11-01"
+pages_build_output_dir = "public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dailymarketing"
+migrations_dir = "migrations"
+database_id = "984c83b7-01e0-40e4-896a-1675e6e64bb9"

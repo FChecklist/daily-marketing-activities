@@ -1,0 +1,45 @@
+# KNOWLEDGE: dailymarketingactivities (v0.1.0, step 1, NOT deployed)
+
+## What it is
+One marketing engine on Cloudflare (free plan) that replaces the Google Sheet that froze at 3,142 rows: one D1 database `dailymarketing` (id in `wrangler.toml`), a Pages project `dailymarketingactivities` (-> dailymarketingactivities.pages.dev, created empty, no deployment yet), Pages Functions API under `/api`, and a plain static dashboard in `public/`. **Step 1 has no sending code.** Nothing leaves the system; mail templates and the sender come in step 2.
+
+## Layout
+- `migrations/0001_init.sql` schema. `functions/_lib/rules.js` pure rules. `store.js` D1 queries. `auth.js` login. `router.js` the full route table + page guard. `functions/_middleware.js` guards every request. `public/` dashboard. `scripts/` import tool. `test/` bun tests (D1 stand-in on bun:sqlite, no wrangler needed).
+
+## Schema (UTC ISO text times)
+`contacts` (email normalised + unique, domain, name, org, role, country, segment hoa_us|ca_india|hr_admin_india|placement_india|other, source_url, source_note, found_on, status new|queued|sent|replied|stopped|bounced|invalid, first_sent_at, last_sent_at, sender = FIRST sender (never changes), product games|townhall|dpdp|rajatsir, reply_count (human only), last_reply_at (human), lock_until = last_sent_at + 6 months, notes). Indexes: email (unique), status, segment, lock_until, sender, domain.
+`sends`, `replies` (human|bounce|auto|stop), `activities` (day + key unique: target, done, evidence_url, status, problem), `videos`, `blogs`, `posts`, `import_log`, `audit_log` (no emails/tokens/mail text), `login_attempts`.
+
+## Rules (owner, binding) and where they live
+| Rule | Code | Proof |
+|---|---|---|
+| One mail per address per 6 months | `canSend` | rules.test, api.test |
+| 2nd mail only after a HUMAN reply, only same (first) sender, one follow-up per reply | `canSend` | same |
+| Reply asking to stop = stopped forever (also when posted as "human") | `recordReply`, `STOP_RE` | api.test |
+| Bounced / invalid / stopped never re-sent | `canSend`, import cannot clear them | api.test |
+| No unsubscribe line; plain text; exactly one plain url; max 10 lines; no my/we/our | `validateMail` | rules.test |
+| lucifertech text / tina@ only for sender `tina`; owner name never in mails ("Rajat Sir" only for product rajatsir) | `validateMail` | rules.test, api.test |
+| Dedupe by normalised email, keep best details, never overwrite reply/stop state | `importContacts` | api.test |
+| Login needed for every page and API call | `router.guard/handle` | api.test |
+
+**Mutation proof** (rule broken on purpose, tests turned red, rule restored): lock ignored 8 red; lock boundary 2; follow-up any sender 2; terminal ignored 6; unsubscribe allowed 2; lucifertech open 2; human-stop detection off 1; bounce no-op 3; import overwrites state 1; dedupe by raw email 1; auth made public 3. Full suite green again after each revert (53 tests).
+
+## Login
+Secret `OWNER_TOKEN` (Pages secret, 32+ chars, else every route answers 503). `POST /api/login {token}` -> cookie `__Host-dma` (HttpOnly, Secure, SameSite=Strict, 14 days, HMAC-signed with a key derived from the token, so changing the token logs everyone out). 5 wrong tries per IP (30 total) per 15 minutes -> 429. Token never in URLs, logs or responses. JSON content type required on writes. Pages: only `/login.html`, `/login.js`, `/style.css` are public.
+
+## Deploy checklist (owner / BOSS, only after independent audit PASS)
+1. `node scripts/gen-token.mjs` -> long token; keep it in the password manager.
+2. `bunx wrangler d1 migrations apply dailymarketing --remote` (id and migrations_dir are already in `wrangler.toml`).
+3. `bunx wrangler pages secret put OWNER_TOKEN --project-name dailymarketingactivities` (paste token).
+4. `node scripts/sync-public.mjs`, then `bunx wrangler pages deploy public --project-name dailymarketingactivities --branch main`.
+5. Check: `/` redirects to login; `/api/summary` without a cookie gives 401; log in; Today shows 17 tasks.
+6. Then (separately approved) run the import tool with `--apply` on the real data, in chunks, DMA_URL and DMA_TOKEN set in the shell only.
+## Rollback
+Pages: dashboard > Deployments > roll back to a previous deployment (or delete the project; D1 is separate). D1: all writes are append/merge; take `wrangler d1 export dailymarketing --remote` before any bulk import. To lock everything at once: delete the `OWNER_TOKEN` secret (all routes answer 503).
+
+## Known limits and decisions to confirm
+- Daily register has 17 tasks (4 finds, 4 send runs, 4 videos, 4 blogs, social posts), not 13: the owner list was counted differently; change `DAILY_TASKS` in `rules.js` if a different list is wanted.
+- Free plan allows 50 subrequests per call, so import is capped at 100 rows per request (the script chunks).
+- Race: `recordSend` is guarded by an optimistic update, but the real sender (step 2) must call can-send then record each mail itself.
+- Domain filter in the import tool is a placeholder list. The old tina rule "one line to stop" in OPERATIONS.md is overridden by the 27 Nov owner rule; validator forbids it.
+- Dashboard "Today" uses the UTC date; IST day boundary is 5.5 hours earlier.

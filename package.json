@@ -1,0 +1,10 @@
+{
+  "name": "daily-marketing-activities",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "sync-public": "node scripts/sync-public.mjs",
+    "import:dry": "node scripts/import.mjs scripts/fixtures/fake-contacts.csv --dry-run"
+  }
+}

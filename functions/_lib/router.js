@@ -1,0 +1,128 @@
+// One route table = the complete API. Every route needs a valid session unless public:true (only /api/login).
+import { verifySession, attemptLogin, clearCookie, authConfigured } from './auth.js';
+import * as S from './store.js';
+
+const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+export const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
+const fail = (r) => json({ error: r.error, ...(r.reason ? { reason: r.reason } : {}), ...(r.problems ? { problems: r.problems } : {}), ...(r.lock_until ? { lock_until: r.lock_until } : {}) }, r.status || 400);
+
+async function body(request) {
+  const ct = request.headers.get('Content-Type') || '';
+  if (!ct.includes('application/json')) return null; // blocks cross-site form posts (also SameSite=Strict)
+  const text = await request.text();
+  if (text.length > 400_000) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+const ctx = (c) => ({ db: c.env.DB, now: c.now });
+const q = (c) => Object.fromEntries(new URL(c.request.url).searchParams);
+
+export const ROUTES = [
+  { m: 'POST', p: '/api/login', public: true, h: async (c) => {
+    const b = await body(c.request);
+    const r = await attemptLogin(c.env.DB, c.env, c.request, b && b.token, Date.parse(c.now));
+    if (r.status !== 200) return json({ error: r.error }, r.status);
+    return json({ ok: true }, 200, { 'Set-Cookie': r.cookie });
+  } },
+  { m: 'POST', p: '/api/logout', h: async () => json({ ok: true }, 200, { 'Set-Cookie': clearCookie() }) },
+  { m: 'GET', p: '/api/me', h: async () => json({ ok: true }) },
+  { m: 'GET', p: '/api/summary', h: async (c) => json(await S.summary(c.env.DB, c.now)) },
+  { m: 'GET', p: '/api/counts', h: async (c) => json(await S.counts(c.env.DB, q(c).from, q(c).to)) },
+  { m: 'GET', p: '/api/contacts', h: async (c) => json(await S.listContacts(c.env.DB, q(c))) },
+  { m: 'POST', p: '/api/contacts/import', h: async (c) => {
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await S.importContacts(c.env.DB, b.rows, { source: b.source, now: c.now });
+    if (r.error) return json(r, 400);
+    await S.audit(c.env.DB, c.now, 'owner', 'import', `rows=${r.received} inserted=${r.inserted} merged=${r.merged}`);
+    return json(r);
+  } },
+  { m: 'POST', p: '/api/contacts/mark', h: async (c) => {
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await S.markContact(c.env.DB, b, c.now);
+    return r.error ? fail(r) : json(r);
+  } },
+  { m: 'GET', p: '/api/can-send', h: async (c) => json(await S.checkSend(c.env.DB, q(c).email, q(c).sender, c.now)) },
+  { m: 'POST', p: '/api/replies', h: async (c) => {
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await S.recordReply(c.env.DB, b, c.now);
+    if (r.error) return fail(r);
+    await S.audit(c.env.DB, c.now, 'owner', `reply_${r.kind}`, null);
+    return json(r);
+  } },
+  { m: 'GET', p: '/api/replies', h: async (c) => json({ rows: await S.listTable(c.env.DB, 'replies') }) },
+  { m: 'POST', p: '/api/sends', h: async (c) => {
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await S.recordSend(c.env.DB, b, c.now);
+    if (r.error) return fail(r);
+    await S.audit(c.env.DB, c.now, 'owner', `send_${r.mode}_${r.result}`, null);
+    return json(r);
+  } },
+  { m: 'GET', p: '/api/sends', h: async (c) => json({ rows: await S.listTable(c.env.DB, 'sends') }) },
+  { m: 'GET', p: '/api/activities', h: async (c) => {
+    const day = (q(c).day || c.now).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: 'bad_day' }, 400);
+    return json({ day, rows: await S.getActivities(c.env.DB, day, c.now) });
+  } },
+  { m: 'POST', p: '/api/activities', h: async (c) => {
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await S.updateActivity(c.env.DB, b, c.now);
+    return r.error ? fail(r) : json(r);
+  } },
+  ...['videos', 'blogs', 'posts'].flatMap((k) => [
+    { m: 'GET', p: `/api/${k}`, h: async (c) => json({ rows: await S.listTable(c.env.DB, k) }) },
+    { m: 'POST', p: `/api/${k}`, h: async (c) => {
+      const b = await body(c.request);
+      if (!b) return json({ error: 'bad_json' }, 400);
+      const r = await S.addContent(c.env.DB, k, b, c.now);
+      return r.error ? fail(r) : json(r, 201);
+    } },
+  ]),
+];
+
+export async function handle(request, env, opts = {}) {
+  const now = opts.now || new Date().toISOString();
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const route = ROUTES.find((r) => r.m === request.method && r.p === path);
+  const known = ROUTES.some((r) => r.p === path);
+  if (!route) return known ? json({ error: 'method_not_allowed' }, 405) : json({ error: 'not_found' }, 404);
+  if (!route.public) {
+    if (!authConfigured(env)) return json({ error: 'auth_not_configured' }, 503);
+    if (!(await verifySession(request, env, Date.parse(now)))) return json({ error: 'login_required' }, 401);
+  }
+  try {
+    return await route.h({ request, env, now });
+  } catch (e) {
+    // never echo internals, rows or tokens
+    return json({ error: 'server_error' }, 500);
+  }
+}
+
+export const PUBLIC_STATIC = new Set(['/login.html', '/login.js', '/style.css']);
+
+export async function guard(request, env, next, opts = {}) {
+  const now = opts.now || new Date().toISOString();
+  const path = new URL(request.url).pathname;
+  const isApi = path === '/api' || path.startsWith('/api/');
+  if (isApi) return handle(request, env, opts);
+  let res;
+  if (PUBLIC_STATIC.has(path)) res = await next();
+  else {
+    if (!authConfigured(env)) return new Response('Not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+    if (!(await verifySession(request, env, Date.parse(now)))) return new Response(null, { status: 302, headers: { Location: '/login.html', 'Cache-Control': 'no-store' } });
+    res = await next();
+  }
+  const h = new Headers(res.headers);
+  h.set('Cache-Control', 'no-store');
+  h.set('X-Content-Type-Options', 'nosniff');
+  h.set('X-Frame-Options', 'DENY');
+  h.set('Referrer-Policy', 'no-referrer');
+  h.set('X-Robots-Tag', 'noindex, nofollow');
+  h.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  return new Response(res.body, { status: res.status, headers: h });
+}
