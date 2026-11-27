@@ -1,6 +1,7 @@
 // One route table = the complete API. Every route needs a valid session unless public:true (only /api/login).
 import { verifySession, attemptLogin, clearCookie, authConfigured } from './auth.js';
 import * as S from './store.js';
+import * as R from './registry.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 export const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
@@ -82,21 +83,38 @@ export const ROUTES = [
       return r.error ? fail(r) : json(r, 201);
     } },
   ]),
+  ...[
+    { m: 'GET', p: '/api/reg/:table', h: async (c) => { const rows = await R.listRows(c.env.DB, c.params.table, q(c)); return rows ? json({ rows }) : json({ error: 'unknown_table' }, 404); } },
+    { m: 'POST', p: '/api/reg/:table', h: async (c) => { const b = await body(c.request); if (!b) return json({ error: 'bad_json' }, 400); const r = await R.createRow(c.env.DB, c.params.table, b, c.now); if (r.error) return fail(r); await S.audit(c.env.DB, c.now, 'owner', `create_${c.params.table}`, `id=${r.id}`); return json(r, 201); } },
+    { m: 'POST', p: '/api/reg/:table/:id', h: async (c) => { const b = await body(c.request); if (!b) return json({ error: 'bad_json' }, 400); const r = await R.updateRow(c.env.DB, c.params.table, parseInt(c.params.id, 10), b, c.now); if (r.error) return fail(r); await S.audit(c.env.DB, c.now, 'owner', `update_${c.params.table}`, `id=${c.params.id}`); return json(r); } },
+    { m: 'POST', p: '/api/reg/:table/:id/delete', h: async (c) => { const r = await R.deleteRow(c.env.DB, c.params.table, parseInt(c.params.id, 10), c.now); if (r.error) return fail(r); await S.audit(c.env.DB, c.now, 'owner', `delete_${c.params.table}`, `id=${c.params.id}`); return json(r); } },
+    { m: 'GET', p: '/api/export', h: async (c) => json(await R.exportAll(c.env.DB, q(c).include === 'contacts'), 200, { 'Content-Disposition': 'attachment; filename="dailymarketing-export.json"' }) },
+    { m: 'GET', p: '/api/schema', h: async (c) => json({ version: (await c.env.DB.prepare('SELECT MAX(version) AS v FROM schema_version').first()).v, tables: Object.fromEntries(Object.entries(R.TABLES).map(([t, sp]) => [t, sp.cols.map(([n, ty, o]) => ({ name: n, type: ty, required: !!o.req, values: o.list || undefined }))])) }) },
+  ],
 ];
+
+export function match(pattern, path) {
+  const a = pattern.split('/'), b = path.split('/');
+  if (a.length !== b.length) return null;
+  const params = {};
+  for (let i = 0; i < a.length; i++) { if (a[i].startsWith(':')) params[a[i].slice(1)] = decodeURIComponent(b[i]); else if (a[i] !== b[i]) return null; }
+  return params;
+}
 
 export async function handle(request, env, opts = {}) {
   const now = opts.now || new Date().toISOString();
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
-  const route = ROUTES.find((r) => r.m === request.method && r.p === path);
-  const known = ROUTES.some((r) => r.p === path);
+  let params = {};
+  const route = ROUTES.find((r) => { const mm = r.m === request.method && match(r.p, path); if (mm) params = mm; return !!mm; });
+  const known = ROUTES.some((r) => match(r.p, path));
   if (!route) return known ? json({ error: 'method_not_allowed' }, 405) : json({ error: 'not_found' }, 404);
   if (!route.public) {
     if (!authConfigured(env)) return json({ error: 'auth_not_configured' }, 503);
     if (!(await verifySession(request, env, Date.parse(now)))) return json({ error: 'login_required' }, 401);
   }
   try {
-    return await route.h({ request, env, now });
+    return await route.h({ request, env, now, params });
   } catch (e) {
     // never echo internals, rows or tokens
     return json({ error: 'server_error' }, 500);

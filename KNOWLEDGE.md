@@ -1,4 +1,4 @@
-# KNOWLEDGE: dailymarketingactivities (v0.1.0, step 1, NOT deployed)
+# KNOWLEDGE: dailymarketingactivities (v0.2.0, NOT deployed)
 
 ## What it is
 One marketing engine on Cloudflare (free plan) that replaces the Google Sheet that froze at 3,142 rows: one D1 database `dailymarketing` (id in `wrangler.toml`), a Pages project `dailymarketingactivities` (-> dailymarketingactivities.pages.dev, created empty, no deployment yet), Pages Functions API under `/api`, and a plain static dashboard in `public/`. **Step 1 has no sending code.** Nothing leaves the system; mail templates and the sender come in step 2.
@@ -43,3 +43,10 @@ Pages: dashboard > Deployments > roll back to a previous deployment (or delete t
 - Race: `recordSend` is guarded by an optimistic update, but the real sender (step 2) must call can-send then record each mail itself.
 - Domain filter in the import tool is a placeholder list. The old tina rule "one line to stop" in OPERATIONS.md is overridden by the 27 Nov owner rule; validator forbids it.
 - Dashboard "Today" uses the UTC date; IST day boundary is 5.5 hours earlier.
+
+## v0.2.0: the ONE marketing database (owner order via BOSS)
+Migration `0002_registry.sql` + `seed/0001_registry_seed.sql`. Generic tables keyed by activity/product, FKs, indexes on date/status, `deleted_at` soft delete, created/updated_at, `notes_json` for growth, `schema_version` (1 init, 2 registry).
+Tables: `marketing_activities` (master list; NOT the v1 `activities`, which stays the per-day register), `rules` + `rule_versions` (every version kept), `timetable`, `checklists` + `checklist_items`, `playbooks` (what/how/when/where/why), `assets`, `accounts_access`, `channels`, `activity_runs` (failed runs listed first), plus v1 `audit_log`.
+API: `GET/POST /api/reg/:table`, `POST /api/reg/:table/:id`, `POST /api/reg/:table/:id/delete`, `GET /api/export[?include=contacts]` (JSON backup; `node scripts/export.mjs out.json`), `GET /api/schema`. Dashboard tab **Registry** views and edits all of it (prompts, plain).
+**Credentials:** nothing secret is stored. `accounts_access` keeps site, login id, machine/profile, the secret NAME (UPPER_SNAKE) and where it lives. Any value that looks like a token, password or long key is refused in every field of every table.
+Seed: 20 activities, 8 rules (owner sources/dates), 20 timetable rows (time slots are PLACEHOLDERS, flagged in notes_json), 15 playbooks, 16 channels (social urls to_confirm), accounts/assets/checklists empty. Deploy adds one step after migrations: `bunx wrangler d1 execute dailymarketing --remote --file seed/0001_registry_seed.sql` (and the migrations file 0002 is applied by the same migrations command). Back up first with the export.

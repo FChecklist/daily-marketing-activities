@@ -15,7 +15,7 @@ export function makeDb() {
     bind: (...a) => stmt(query, norm(a)),
     first: async () => sql.query(query).get(...args) ?? null,
     all: async () => ({ results: sql.query(query).all(...args), success: true }),
-    run: async () => { const r = sql.query(query).run(...args); return { success: true, meta: { changes: r.changes } }; },
+    run: async () => { const r = sql.query(query).run(...args); return { success: true, meta: { changes: r.changes, last_row_id: Number(r.lastInsertRowid) } }; },
   });
   return {
     raw: sql,

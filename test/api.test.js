@@ -25,8 +25,9 @@ describe('auth is required on every route', () => {
   test('route table is the whole API and every non-public route answers 401 without a session', async () => {
     expect(ROUTES.filter((r) => r.public).map((r) => r.p)).toEqual(['/api/login']);
     for (const r of ROUTES.filter((x) => !x.public)) {
-      const res = await handle(new Request(`https://x.invalid${r.p}`, { method: r.m, headers: { 'Content-Type': 'application/json' }, body: r.m === 'GET' ? undefined : '{}' }), env, { now });
+      const res = await handle(new Request(`https://x.invalid${r.p.replace(':table', 'rules').replace(':id', '1')}`, { method: r.m, headers: { 'Content-Type': 'application/json' }, body: r.m === 'GET' ? undefined : '{}' }), env, { now });
       expect([r.m, r.p, res.status]).toEqual([r.m, r.p, 401]);
+      expect(res.status).toBe(401);
     }
   });
   test('a forged, expired or tampered cookie is refused', async () => {

@@ -17,7 +17,7 @@ const link = (u) => (u && /^https?:\/\//.test(u) ? h('a', { href: u, target: '_b
 const table = (cols, rows, cell) => h('div', { class: 'table-wrap' }, h('table', {}, h('tr', {}, cols.map((c) => h('th', {}, c))), rows.map((r) => h('tr', {}, cell(r).map((x) => h('td', {}, x))))));
 
 const bar = (r) => { const i = h('i'); i.style.width = `${Math.min(100, r.target ? (100 * r.done) / r.target : 0)}%`; return i; }; // CSSOM, allowed by CSP
-const TABS = ['Today', 'Contacts', 'Replies', 'Sends', 'Videos', 'Blogs', 'Posts', 'Bounces'];
+const TABS = ['Today', 'Contacts', 'Replies', 'Sends', 'Videos', 'Blogs', 'Posts', 'Bounces', 'Registry'];
 let tab = 'Today';
 const state = { q: '', segment: '', status: '', sender: '' };
 
@@ -31,7 +31,29 @@ async function top() {
     card('Bounce share (last 100)', pct(s.bounce_share_last100), s.bounce_share_last100 > 0.05 ? 'bad' : 'good'));
 }
 
+const REG = ['marketing_activities', 'rules', 'timetable', 'playbooks', 'checklists', 'checklist_items', 'activity_runs', 'channels', 'assets', 'accounts_access'];
+let regTable = 'marketing_activities';
+async function regEdit(spec, row) {
+  const body = {};
+  for (const c of spec.filter((x) => x.type !== 'j')) {
+    const cur = row ? row[c.name] : '';
+    const v = prompt(`${c.name}${c.values ? ' (' + c.values.join('/') + ')' : ''}${c.required ? ' *' : ''}`, cur == null ? '' : String(cur));
+    if (v === null) return;
+    if (row ? v !== String(cur ?? '') : v !== '') body[c.name] = ['fk', 'n', 'i', 'b'].includes(c.type) && v !== '' ? Number(v) : v;
+  }
+  const r = await post(row ? `/api/reg/${regTable}/${row.id}` : `/api/reg/${regTable}`, body);
+  if (r.error) alert(`Not saved: ${r.error} ${(r.problems || []).join(', ')}`);
+  render();
+}
 const views = {
+  async Registry() {
+    const sch = (await api('/api/schema')).tables[regTable];
+    const { rows } = await api(`/api/reg/${regTable}`);
+    const cols = ['id', ...sch.map((c) => c.name).filter((n) => n !== 'notes_json')];
+    const sel = h('select', { onchange: (e) => { regTable = e.target.value; render(); }, 'aria-label': 'table' }, REG.map((t) => h('option', { value: t, selected: t === regTable ? '' : null }, t)));
+    return [h('h2', {}, 'Registry (all marketing activities)'), h('div', { class: 'filters' }, sel, h('button', { class: 'primary', onclick: () => regEdit(sch, null) }, 'Add'), h('a', { href: '/api/export' }, 'Download backup (JSON)')),
+      table([...cols, ''], rows, (r) => [...cols.map((c) => r[c]), h('span', {}, h('button', { onclick: () => regEdit(sch, r) }, 'Edit'), ' ', h('button', { onclick: async () => { if (confirm('Remove this row? (kept in history)')) { await post(`/api/reg/${regTable}/${r.id}/delete`, {}); render(); } } }, 'Remove'))])];
+  },
   async Today() {
     const day = new Date().toISOString().slice(0, 10);
     const { rows } = await api(`/api/activities?day=${day}`);
