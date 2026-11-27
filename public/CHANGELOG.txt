@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-11-27
+Fixes from the independent audit of PR #1.
+- M1: the no-secrets guard now covers EVERY endpoint (contacts import, replies, sends, videos, blogs, posts, daily activity), not only the registry. Refused with 422; the response names the field path, never the value.
+- M2: the global login-failure cap no longer blocks the correct token (30 bad logins from many IPs cannot lock the owner out). A failing IP is still blocked after 5.
+- M3: KNOWLEDGE.md now states that the sender must reserve with POST /api/sends BEFORE sending (step 2).
+- L1 prototype keys (constructor, __proto__) on /api/reg now answer 404. L2 malformed %-encoding answers 404, not a crash. L3 declared Content-Length checked before reading the body. L7 release date corrected.
+
 ## 0.2.0 - 2026-11-28
 One database for ALL marketing activities (owner order via BOSS). Migration 0002 + seed/0001_registry_seed.sql.
 - New tables: marketing_activities, rules (+rule_versions history), timetable, checklists, checklist_items, playbooks, assets, accounts_access (secret NAMES only), channels, activity_runs, schema_version.

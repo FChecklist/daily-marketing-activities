@@ -7,12 +7,16 @@ const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache
 export const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
 const fail = (r) => json({ error: r.error, ...(r.reason ? { reason: r.reason } : {}), ...(r.problems ? { problems: r.problems } : {}), ...(r.lock_until ? { lock_until: r.lock_until } : {}) }, r.status || 400);
 
-async function body(request) {
+async function body(request, { allowSecret = false } = {}) {
   const ct = request.headers.get('Content-Type') || '';
   if (!ct.includes('application/json')) return null; // blocks cross-site form posts (also SameSite=Strict)
+  const len = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(len) && len > 400_000) return null; // check declared size before reading (audit L3)
   const text = await request.text();
   if (text.length > 400_000) return null;
-  try { return JSON.parse(text); } catch { return null; }
+  let parsed; try { parsed = JSON.parse(text); } catch { return null; }
+  if (!allowSecret) { const at = R.findSecret(parsed); if (at) { const e = new Error('secret'); e.secretPath = at; throw e; } } // no secrets in ANY endpoint (audit M1)
+  return parsed;
 }
 
 const ctx = (c) => ({ db: c.env.DB, now: c.now });
@@ -20,7 +24,7 @@ const q = (c) => Object.fromEntries(new URL(c.request.url).searchParams);
 
 export const ROUTES = [
   { m: 'POST', p: '/api/login', public: true, h: async (c) => {
-    const b = await body(c.request);
+    const b = await body(c.request, { allowSecret: true });
     const r = await attemptLogin(c.env.DB, c.env, c.request, b && b.token, Date.parse(c.now));
     if (r.status !== 200) return json({ error: r.error }, r.status);
     return json({ ok: true }, 200, { 'Set-Cookie': r.cookie });
@@ -105,9 +109,11 @@ export async function handle(request, env, opts = {}) {
   const now = opts.now || new Date().toISOString();
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
-  let params = {};
-  const route = ROUTES.find((r) => { const mm = r.m === request.method && match(r.p, path); if (mm) params = mm; return !!mm; });
-  const known = ROUTES.some((r) => match(r.p, path));
+  let params = {}, route, known;
+  try {
+    route = ROUTES.find((r) => { const mm = r.m === request.method && match(r.p, path); if (mm) params = mm; return !!mm; });
+    known = ROUTES.some((r) => match(r.p, path));
+  } catch { return json({ error: 'not_found' }, 404); } // malformed %-encoding (audit L2)
   if (!route) return known ? json({ error: 'method_not_allowed' }, 405) : json({ error: 'not_found' }, 404);
   if (!route.public) {
     if (!authConfigured(env)) return json({ error: 'auth_not_configured' }, 503);
@@ -116,6 +122,7 @@ export async function handle(request, env, opts = {}) {
   try {
     return await route.h({ request, env, now, params });
   } catch (e) {
+    if (e && e.secretPath) return json({ error: 'invalid', problems: [`looks_like_a_secret_at_${e.secretPath}_store_only_its_name`] }, 422);
     // never echo internals, rows or tokens
     return json({ error: 'server_error' }, 500);
   }

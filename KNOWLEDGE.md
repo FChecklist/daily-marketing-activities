@@ -1,4 +1,4 @@
-# KNOWLEDGE: dailymarketingactivities (v0.2.0, NOT deployed)
+# KNOWLEDGE: dailymarketingactivities (v0.2.1, NOT deployed)
 
 ## What it is
 One marketing engine on Cloudflare (free plan) that replaces the Google Sheet that froze at 3,142 rows: one D1 database `dailymarketing` (id in `wrangler.toml`), a Pages project `dailymarketingactivities` (-> dailymarketingactivities.pages.dev, created empty, no deployment yet), Pages Functions API under `/api`, and a plain static dashboard in `public/`. **Step 1 has no sending code.** Nothing leaves the system; mail templates and the sender come in step 2.
@@ -50,3 +50,9 @@ Tables: `marketing_activities` (master list; NOT the v1 `activities`, which stay
 API: `GET/POST /api/reg/:table`, `POST /api/reg/:table/:id`, `POST /api/reg/:table/:id/delete`, `GET /api/export[?include=contacts]` (JSON backup; `node scripts/export.mjs out.json`), `GET /api/schema`. Dashboard tab **Registry** views and edits all of it (prompts, plain).
 **Credentials:** nothing secret is stored. `accounts_access` keeps site, login id, machine/profile, the secret NAME (UPPER_SNAKE) and where it lives. Any value that looks like a token, password or long key is refused in every field of every table.
 Seed: 20 activities, 8 rules (owner sources/dates), 20 timetable rows (time slots are PLACEHOLDERS, flagged in notes_json), 15 playbooks, 16 channels (social urls to_confirm), accounts/assets/checklists empty. Deploy adds one step after migrations: `bunx wrangler d1 execute dailymarketing --remote --file seed/0001_registry_seed.sql` (and the migrations file 0002 is applied by the same migrations command). Back up first with the export.
+
+## v0.2.1: audit fixes and the step-2 contract
+- RESERVE BEFORE SENDING (mandatory for step 2): the sender must call POST /api/sends (recordSend) FIRST. If it answers 200 the address is reserved (lock set); only then may the mail actually go out. If it answers 409/422 the mail must NOT be sent. Never send first and record later: the engine only records, it cannot stop a mailer that skips it. If the send then fails, record that via the reply/mark endpoints (bounce) rather than deleting the reservation.
+- Secrets: every JSON body on every endpoint (except the login token itself) is scanned; anything that looks like a token, key, private key or "password: x" is refused with 422. Short plain passwords cannot be detected by patterns, so never type one into login_id, machine_profile or notes: store only the secret NAME and where it lives.
+- Login: after 5 failures an IP is blocked for 15 min (even with the right token). A flood from many IPs only refuses wrong tokens; the correct token always works from a non-blocked IP.
+- Known limits (accepted): logout clears the cookie only, a stolen cookie stays valid up to 14 days (rotate OWNER_TOKEN to log everyone out); schema_version rows are hand-maintained; soft-deleting a parent leaves its children. Before first deploy run `wrangler d1 migrations apply --local` once (audit gap).

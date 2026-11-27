@@ -78,8 +78,12 @@ export async function attemptLogin(db, env, request, token, nowMs) {
   await db.prepare('DELETE FROM login_attempts WHERE at < ?').bind(new Date(nowMs - 86400000).toISOString()).run();
   const mine = (await db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ip_hash = ? AND at > ?').bind(h, since).first()).n;
   const all = (await db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE at > ?').bind(since).first()).n;
-  if (mine >= MAX_FAILS_PER_IP || all >= MAX_FAILS_GLOBAL) return { status: 429, error: 'too_many_attempts' };
-  if (typeof token === 'string' && token.length > 0 && token.length < 500 && (await safeEqual(token, env.OWNER_TOKEN))) {
+  // A failing source (same IP) is blocked, correct token or not. The global cap only refuses WRONG tokens,
+  // so a flood from many IPs can never lock the owner out (audit M2).
+  if (mine >= MAX_FAILS_PER_IP) return { status: 429, error: 'too_many_attempts' };
+  const good = typeof token === 'string' && token.length > 0 && token.length < 500 && (await safeEqual(token, env.OWNER_TOKEN));
+  if (!good && all >= MAX_FAILS_GLOBAL) return { status: 429, error: 'too_many_attempts' };
+  if (good) {
     await db.prepare('DELETE FROM login_attempts WHERE ip_hash = ?').bind(h).run();
     return { status: 200, cookie: sessionCookie(await issueSession(env, nowMs)) };
   }

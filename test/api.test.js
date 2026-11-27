@@ -57,6 +57,33 @@ describe('auth is required on every route', () => {
     now = '2026-12-01T10:16:00.000Z'; // window passed
     expect((await hit(TOKEN)).status).toBe(200);
   });
+  test('M2: 30 bad logins from 30 different IPs do not lock out the right token', async () => {
+    const hit = (token, ip) => handle(new Request('https://x.invalid/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify({ token }) }), env, { now });
+    for (let i = 0; i < 30; i++) expect((await hit('wrong', `10.0.0.${i}`)).status).toBe(401);
+    expect((await hit('wrong', '10.0.1.1')).status).toBe(429);
+    expect((await hit(TOKEN, '10.0.2.2')).status).toBe(200);
+  });
+  test('M1: secret-looking text is refused on every endpoint, not only the registry', async () => {
+    const bad = ['ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'sk-abcdefghijklmnop', 'password: hunter2'];
+    for (const v of bad) {
+      const row = { email: 'a@example.invalid', notes: v };
+      expect((await call('POST', '/api/contacts/import', { rows: [row] })).status).toBe(422);
+      expect((await call('POST', '/api/contacts/import', { rows: [{ email: 'b@example.invalid', source_note: v }] })).status).toBe(422);
+      expect((await call('POST', '/api/videos', { day: '2026-12-01', product: 'games', title: v })).status).toBe(422);
+      expect((await call('POST', '/api/blogs', { day: '2026-12-01', product: 'games', title: v })).status).toBe(422);
+      expect((await call('POST', '/api/posts', { platform: 'x', url: 'https://e.invalid', note: v })).status).toBe(422);
+      expect((await call('POST', '/api/activities', { day: '2026-12-01', activity_key: 'k', problem: v })).status).toBe(422);
+      expect((await call('POST', '/api/activities', { day: '2026-12-01', activity_key: 'k', evidence_url: v })).status).toBe(422);
+    }
+    const r = await call('POST', '/api/contacts/import', { rows: [{ email: 'c@example.invalid', notes: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' }] });
+    expect(JSON.stringify(r.json)).not.toContain('ghp_');
+    expect((await call('GET', '/api/contacts')).json.rows?.length ?? (await call('GET', '/api/contacts')).json.contacts?.length ?? 0).toBe(0);
+    expect((await call('POST', '/api/contacts/import', { rows: [{ email: 'ok@example.invalid', notes: 'plain note' }] })).status).toBe(200);
+  });
+  test('L1/L2: prototype keys and malformed percent-encoding answer 404, no crash', async () => {
+    for (const p of ['/api/reg/constructor', '/api/reg/__proto__', '/api/reg/toString']) expect([p, (await call('GET', p)).status]).toEqual([p, 404]);
+    expect((await call('GET', '/api/reg/%')).status).toBe(404);
+  });
   test('static pages need a session too (redirect to login); only login assets are public; headers hardened', async () => {
     const next = async () => new Response('page', { status: 200 });
     const r1 = await guard(new Request('https://x.invalid/index.html'), env, next, { now });

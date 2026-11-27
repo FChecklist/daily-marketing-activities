@@ -28,6 +28,20 @@ export function looksSecret(v) {
   return SECRET_PATTERNS.some((r) => r.test(v)) || /^[A-Za-z0-9_+=-]{40,}$/.test(v.trim());
 }
 
+/** Walks any JSON value; returns the path (never the value) of the first secret-looking string, else null. */
+export function findSecret(v, path = '$', depth = 0) {
+  if (depth > 8) return path;
+  if (typeof v === 'string') return looksSecret(v) ? path : null;
+  if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) { const r = findSecret(v[i], `${path}[${i}]`, depth + 1); if (r) return r; } return null; }
+  if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) {
+      if (/^["']?(password|passwd|api_?key|secret_value|access_token|auth_token)$/i.test(k) && typeof x === 'string' && x) return `${path}.${k}`;
+      const r = findSecret(x, `${path}.${k}`, depth + 1); if (r) return r;
+    }
+  }
+  return null;
+}
+
 function clean(spec, input, partial) {
   const out = {}; const errs = [];
   for (const [name, type, o] of spec.cols) {
@@ -63,7 +77,7 @@ export async function listRows(db, table, q) {
     const rid = parseInt(q.rule_id, 10);
     return (await db.prepare(`SELECT * FROM rule_versions ${rid ? 'WHERE rule_id=?' : ''} ORDER BY rule_id, version DESC LIMIT 500`).bind(...(rid ? [rid] : [])).all()).results;
   }
-  const spec = TABLES[table]; if (!spec) return null;
+  const spec = Object.hasOwn(TABLES, table) ? TABLES[table] : undefined; if (!spec) return null;
   const where = [], args = [];
   if (q.include_deleted !== '1') where.push('deleted_at IS NULL');
   for (const [name, type] of spec.cols) if (q[name] !== undefined && type !== 'j') { where.push(`${name}=?`); args.push(type === 'fk' || type === 'n' || type === 'b' || type === 'i' ? Number(q[name]) : q[name]); }
@@ -76,7 +90,7 @@ async function ruleVersion(db, id, n, r, ts) {
 }
 
 export async function createRow(db, table, input, ts = now()) {
-  const spec = TABLES[table]; if (!spec) return { error: 'unknown_table', status: 404 };
+  const spec = Object.hasOwn(TABLES, table) ? TABLES[table] : undefined; if (!spec) return { error: 'unknown_table', status: 404 };
   const { out, errs } = clean(spec, input || {}, false);
   if (out.scope && out.scope !== 'global' && !out.scope_ref) errs.push('scope_ref_required');
   if (errs.length) return { error: 'invalid', problems: errs, status: 422 };
@@ -91,7 +105,7 @@ export async function createRow(db, table, input, ts = now()) {
 }
 
 export async function updateRow(db, table, id, input, ts = now()) {
-  const spec = TABLES[table]; if (!spec) return { error: 'unknown_table', status: 404 };
+  const spec = Object.hasOwn(TABLES, table) ? TABLES[table] : undefined; if (!spec) return { error: 'unknown_table', status: 404 };
   const old = await db.prepare(`SELECT * FROM ${table} WHERE id=? AND deleted_at IS NULL`).bind(id).first();
   if (!old) return { error: 'not_found', status: 404 };
   const { out, errs } = clean(spec, input || {}, true);
@@ -111,7 +125,7 @@ export async function updateRow(db, table, id, input, ts = now()) {
 }
 
 export async function deleteRow(db, table, id, ts = now()) {
-  const spec = TABLES[table]; if (!spec) return { error: 'unknown_table', status: 404 };
+  const spec = Object.hasOwn(TABLES, table) ? TABLES[table] : undefined; if (!spec) return { error: 'unknown_table', status: 404 };
   const old = await db.prepare(`SELECT * FROM ${table} WHERE id=? AND deleted_at IS NULL`).bind(id).first();
   if (!old) return { error: 'not_found', status: 404 };
   await db.prepare(`UPDATE ${table} SET deleted_at=?, updated_at=?${table === 'rules' ? ', active=0, version=version+1' : ''} WHERE id=?`).bind(ts, ts, id).run();
