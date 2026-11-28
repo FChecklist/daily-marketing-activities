@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { makeDb, env as mkEnv, login } from './helpers/d1.js';
 import { runSender } from '../functions/_lib/sender.js';
+import { senderConfig } from '../functions/_lib/config.js';
 import { makeCloudflareMailer } from '../functions/_lib/cf-email.js';
 import { ALL_TEMPLATES, renderMail } from '../functions/_lib/templates.js';
 import { validateMail, SENDERS } from '../functions/_lib/rules.js';
@@ -9,8 +10,10 @@ import { handle } from '../functions/_lib/router.js';
 const NOW = '2026-12-01T10:00:00.000Z';
 const URLS = { URL_GAMES: 'https://g.example.invalid/', URL_TOWNHALL: 'https://t.example.invalid/', URL_DPDP: 'https://d.example.invalid/', URL_RAJATSIR: 'https://r.example.invalid/' };
 let db;
-const live = (extra = {}) => ({ ...mkEnv(db), ...URLS, SEND_ENABLED: '1', SEND_DOMAIN: 'mail.example.invalid', ...extra });
-const dry = (extra = {}) => ({ ...mkEnv(db), ...URLS, SEND_DOMAIN: 'mail.example.invalid', ...extra });
+const CFG = JSON.stringify(Object.fromEntries(['tina', 'tia', 'lisa', 'jia'].map((s) => [s, { from: `${s}@mail.example.invalid`, provider: 'cloudflare', enabled: true }])));
+const base = () => ({ ...mkEnv(db), ...URLS, URL_LUCIFERTECH: 'https://l.example.invalid/', CF_ACCOUNT_ID: 'acc', CF_EMAIL_TOKEN: 'tok', SENDER_CONFIG: CFG });
+const live = (extra = {}) => ({ ...base(), SEND_ENABLED: '1', ...extra });
+const dry = (extra = {}) => ({ ...base(), ...extra });
 
 let n = 0;
 async function add(o = {}) {
@@ -68,7 +71,7 @@ describe('selection rules', () => {
     expect(b.batch.length).toBe(0); expect(b.note).toBe('cap_reached'); expect(m.calls.length).toBe(3);
   });
   test('tina and tia never pick the same fresh contact', async () => {
-    for (let i = 0; i < 6; i++) await add({ segment: 'hr_admin_india', product: 'games' });
+    for (let i = 0; i < 6; i++) await add({ segment: 'hr_admin_india', product: null });
     const a = await runSender(db, dry(), { sender: 'tina', now: NOW });
     const b = await runSender(db, dry(), { sender: 'tia', now: NOW });
     const ids = new Set([...a.batch, ...b.batch].map((x) => x.contact_id));
@@ -132,24 +135,87 @@ describe('dry-run and the send flag', () => {
   });
 });
 
-describe('templates', () => {
+describe('templates (one per sender)', () => {
   const UNSUB = /(unsubscrib|opt[\s-]?out|stop receiving|remove (you|me) from|manage (your )?(preferences|subscription)|reply\s+(with\s+)?["']?stop)/i;
-  test('no unsubscribe text, one url, validator passes, in every template for every sender', () => {
+  const AGREE = /\b(i agree|agree|accept|consent)\b/i;
+  test('every sender has its own template: no unsubscribe, no agree wording, one url, <=200 words, <=10 lines, validator passes', () => {
+    expect(Object.keys(ALL_TEMPLATES.FIRST).sort()).toEqual(['jia', 'lisa', 'tia', 'tina']);
+    const subjects = new Set();
     for (const sender of ['tina', 'tia', 'lisa', 'jia']) {
-      for (const product of Object.keys(ALL_TEMPLATES.FIRST)) {
-        const m = renderMail({ sender, product, mode: 'first', name: 'Asha K', url: 'https://x.example.invalid/' });
-        expect(UNSUB.test(`${m.subject}\n${m.body}`)).toBe(false);
-        expect((m.body.match(/https?:\/\//g) || []).length).toBe(1);
-        expect(validateMail({ sender, product, ...m, mode: 'first' })).toEqual({ ok: true, problems: [] });
-      }
-      const f = renderMail({ sender, product: 'townhall', mode: 'followup', name: 'Asha' });
-      expect(UNSUB.test(f.body)).toBe(false);
-      expect(validateMail({ sender, product: 'townhall', ...f, mode: 'followup' }).ok).toBe(true);
+      const m = renderMail({ sender, mode: 'first', name: 'Asha K', url: 'https://x.example.invalid/' });
+      subjects.add(m.subject);
+      const text = `${m.subject}\n${m.body}`;
+      expect(UNSUB.test(text)).toBe(false); expect(AGREE.test(text)).toBe(false);
+      expect((m.body.match(/https?:\/\//g) || []).length).toBe(1);
+      expect(m.body.split(/\s+/).length).toBeLessThanOrEqual(200);
+      expect(validateMail({ sender, product: null, ...m, mode: 'first' })).toEqual({ ok: true, problems: [] });
+      const f = renderMail({ sender, mode: 'followup', name: 'Asha' });
+      expect(UNSUB.test(f.body) || AGREE.test(f.body)).toBe(false);
+      expect(validateMail({ sender, product: null, ...f, mode: 'followup' }).ok).toBe(true);
     }
-    expect(SENDERS.length).toBeGreaterThan(0);
+    expect(subjects.size).toBe(4);
+  });
+  test('pitches match the owner brief', () => {
+    const t = (s) => renderMail({ sender: s, mode: 'first', name: 'A', url: 'https://x.example.invalid/' }).body;
+    expect(t('tina')).toMatch(/Lucifertech/); expect(t('tina')).toMatch(/HR and Admin/);
+    expect(t('tia')).toMatch(/Corporate Tambola/); expect(t('lisa')).toMatch(/Townhall/); expect(t('jia')).toMatch(/Digital Personal Data Protection/);
   });
   test('raw template source contains no unsubscribe wording', async () => {
     const src = await Bun.file(new URL('../functions/_lib/templates.js', import.meta.url)).text();
     expect(UNSUB.test(src.replace(/\/\/.*$/gm, ''))).toBe(false);
+  });
+});
+
+describe('per-sender config (fails closed)', () => {
+  test('defaults: documented from addresses and providers; lisa/jia from is unknown; nobody enabled', () => {
+    const t = senderConfig({}, 'tina'), a = senderConfig({}, 'tia'), l = senderConfig({}, 'lisa');
+    expect([t.from, t.provider, a.from, a.provider, l.from, l.provider]).toEqual(['tina@lucifertech.com', 'google', 'tia@corporatetambola.com', 'cloudflare', null, 'cloudflare']);
+    for (const s of ['tina', 'tia', 'lisa', 'jia']) { expect(senderConfig({}, s).enabled).toBe(false); expect(senderConfig({}, s).cap).toBe(10); }
+  });
+  test('global flag on but sender not enabled => dry-run, nothing reserved or sent', async () => {
+    await add();
+    const m = spy();
+    const r = await runSender(db, live({ SENDER_CONFIG: JSON.stringify({ lisa: { from: 'lisa@mail.example.invalid', enabled: false } }) }), { sender: 'lisa', now: NOW, mailer: m });
+    expect(r.mode).toBe('dry_run'); expect(r.note).toBe('sender_disabled'); expect(m.calls.length).toBe(0); expect(sendsCount()).toBe(0);
+  });
+  test('sender enabled but flag not "1" => dry-run', async () => {
+    await add(); const m = spy();
+    const r = await runSender(db, dry({ SEND_ENABLED: 'true' }), { sender: 'lisa', now: NOW, mailer: m });
+    expect(r.mode).toBe('dry_run'); expect(sendsCount()).toBe(0); expect(m.calls.length).toBe(0);
+  });
+  test('misconfiguration fails closed BEFORE any reservation, with a clear reason', async () => {
+    await add(); const m = spy();
+    const cases = [
+      [{ SENDER_CONFIG: JSON.stringify({ lisa: { enabled: true } }) }, 'from_address_not_configured'], // lisa has no from by default
+      [{ CF_EMAIL_TOKEN: undefined }, 'cloudflare_credentials_missing'],
+      [{ CF_ACCOUNT_ID: undefined }, 'cloudflare_credentials_missing'],
+      [{ URL_TOWNHALL: undefined }, 'product_url_missing_URL_TOWNHALL'],
+      [{ SENDER_CONFIG: '{not json' }, 'sender_config_json_invalid'],
+      [{ SENDER_CONFIG: JSON.stringify({ lisa: { from: 'lisa@a.example.invalid', domain: 'b.example.invalid', enabled: true } }) }, 'domain_does_not_match_from'],
+      [{ SENDER_CONFIG: JSON.stringify({ lisa: { from: 'lisa@a.example.invalid', provider: 'smtp', enabled: true } }) }, 'provider_unknown'],
+    ];
+    for (const [extra, reason] of cases) {
+      const r = await runSender(db, live(extra), { sender: 'lisa', now: NOW, mailer: m });
+      expect([r.error, r.problems]).toEqual(['sender_config_invalid', expect.arrayContaining([reason])]);
+    }
+    expect(sendsCount()).toBe(0); expect(m.calls.length).toBe(0);
+  });
+  test('tina (Google) is refused live: no Google adapter exists, nothing is invented', async () => {
+    await add({ segment: 'hr_admin_india', product: null });
+    const r = await runSender(db, live({ SENDER_CONFIG: JSON.stringify({ tina: { enabled: true } }) }), { sender: 'tina', now: NOW, mailer: spy() });
+    expect(r.problems).toContain('provider_google_not_implemented'); expect(sendsCount()).toBe(0);
+  });
+  test('each sender mails only from its own address and only its own segment; unclassified (other) is never mailed', async () => {
+    await add({ segment: 'other', product: null }); await add({ segment: 'hr_admin_india', product: null }); await add({ segment: 'hoa_us' }); await add({ segment: 'ca_india', product: 'dpdp' });
+    const m = spy();
+    for (const s of ['tina', 'tia', 'lisa', 'jia']) await runSender(db, live(), { sender: s, now: NOW, mailer: m });
+    expect(m.calls.length).toBe(3);
+    expect(m.calls.every((c) => c.from.endsWith('@mail.example.invalid'))).toBe(true);
+    expect(m.calls.map((c) => c.from.split('@')[0]).sort()).toEqual(['jia', 'lisa', expect.stringMatching(/^(tina|tia)$/)]);
+  });
+  test('per-sender cap override', async () => {
+    for (let i = 0; i < 6; i++) await add();
+    const r = await runSender(db, dry({ SENDER_CONFIG: JSON.stringify({ lisa: { cap: 2 } }) }), { sender: 'lisa', now: NOW });
+    expect([r.cap, r.batch.length]).toEqual([2, 2]);
   });
 });
