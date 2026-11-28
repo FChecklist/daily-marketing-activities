@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - 2026-11-28
+Fixes the three blockers found at the 0.3.0 deploy. Not deployed; sending stays OFF.
+- Per-sender config (functions/_lib/config.js): from address, provider (cloudflare|google), product, daily cap (default 10) and an `enabled` flag for EACH sender; override with env SENDER_CONFIG (JSON). SEND_DOMAIN is gone. Live needs SEND_ENABLED exactly "1" AND that sender enabled:true. Missing from address, unknown provider, missing CF_ACCOUNT_ID / CF_EMAIL_TOKEN, missing product url, bad config JSON, domain mismatch: refused with the reason list (HTTP 409) BEFORE anything is reserved. tina (Google) is refused: no Google send adapter exists. lisa/jia from addresses are unknown and stay unset.
+- One plain template per sender: tina = Lucifertech custom software for HR/Admin, tia = Corporate Tambola games, lisa = Townhall for HOA USA, jia = DPDP for CA firms. One url, no unsubscribe line, no agree wording, under 200 words. New env URL_LUCIFERTECH.
+- tina and tia now mail only segment hr_admin_india (before: also 'other', which would mail unclassified people).
+- Dry-run segment classifier: GET /api/classify (paged) and scripts/classify.mjs. Counts only, changes nothing, excludes blocked, replied and 6-month-locked contacts. No apply step exists yet; that needs a separate reviewed change.
+
 ## 0.3.0 - 2026-11-28
 Step 2: the daily sender (NOT deployed, nothing sent).
 - POST /api/send-run {sender, limit?} picks today's eligible contacts for tina, tia, lisa (HOA USA, Townhall) or jia (CA firms India, DPDP), at most DAILY_CAP per sender per UTC day (default 10).

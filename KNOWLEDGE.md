@@ -64,3 +64,9 @@ Seed: 20 activities, 8 rules (owner sources/dates), 20 timetable rows (time slot
 - Env for live use: SEND_ENABLED, SEND_DOMAIN, DAILY_CAP (1-50, default 10), URL_GAMES, URL_TOWNHALL, URL_DPDP, URL_RAJATSIR, CF_ACCOUNT_ID, CF_EMAIL_TOKEN (secret). A contact whose product url is unset is skipped.
 - Failed send: reservation stays (lock kept, row marked failed); never auto-retried. Decide a manual release rule with the owner before going live.
 - Open before first live run: confirm the Cloudflare Email REST path, sender domain verification, real product urls, follow-up wording, and that the cap is counted per UTC day.
+
+## v0.4.0: per-sender config, per-sender templates, classifier (not deployed)
+- `config.js`: defaults tina=tina@lucifertech.com (google), tia=tia@corporatetambola.com (cloudflare), lisa/jia from=null (unknown; owner must set via SENDER_CONFIG). Live check `liveProblems` fails closed. Secrets stay Pages secrets (CF_ACCOUNT_ID, CF_EMAIL_TOKEN); SENDER_CONFIG holds no secrets.
+- Example: `SENDER_CONFIG={"tia":{"enabled":true},"lisa":{"from":"<address>","enabled":true}}` plus SEND_ENABLED=1. Nothing is live until both are set.
+- Classifier rules live in `classify.js` (domain / role / org / country evidence; India = country or .in domain). Heuristic, expect false positives; owner reviews counts before any apply step is built.
+- Send URL path for Cloudflare Email is still unconfirmed against the real service.

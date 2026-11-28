@@ -1,14 +1,14 @@
-// Daily sender. DRY-RUN unless env.SEND_ENABLED === '1'. In real mode every mail is RESERVED (recordSend, which sets the
-// 6-month lock) BEFORE the mailer is called; the mailer is never called for a contact whose reservation was refused.
-import { canSend, validateMail, SEGMENT_PRODUCT } from './rules.js';
+// Daily sender. DRY-RUN unless env.SEND_ENABLED === '1' AND that sender's own config has enabled:true.
+// In live mode every mail is RESERVED (recordSend, which sets the 6-month lock) BEFORE the mailer is called; the mailer is
+// never called for a contact whose reservation was refused. A misconfigured sender fails closed BEFORE any reservation.
+import { canSend, validateMail } from './rules.js';
 import { recordSend } from './store.js';
-import { renderMail, PRODUCT_URL_ENV } from './templates.js';
+import { renderMail } from './templates.js';
+import { senderConfig, liveProblems, DEFAULT_CAP } from './config.js';
+import { makeCloudflareMailer } from './cf-email.js';
 
-export const DEFAULT_CAP = 10;
+export { DEFAULT_CAP };
 export const SEND_SENDERS = ['tina', 'tia', 'lisa', 'jia'];
-const SEGMENTS_OF = { lisa: ['hoa_us'], jia: ['ca_india'], tina: ['hr_admin_india', 'placement_india', 'other'], tia: ['hr_admin_india', 'placement_india', 'other'] };
-
-export const capFor = (env) => { const n = Number(env.DAILY_CAP); return Number.isInteger(n) && n > 0 && n <= 50 ? n : DEFAULT_CAP; };
 const dayStart = (now) => `${now.slice(0, 10)}T00:00:00.000Z`;
 
 async function usedToday(db, sender, now) {
@@ -16,8 +16,7 @@ async function usedToday(db, sender, now) {
   return r.n;
 }
 
-async function candidates(db, sender, now, scan) {
-  const segs = SEGMENTS_OF[sender];
+async function candidates(db, segs, now, scan) {
   const ph = segs.map(() => '?').join(',');
   const { results } = await db.prepare(
     `SELECT * FROM contacts WHERE segment IN (${ph}) AND status NOT IN ('stopped','bounced','invalid')
@@ -26,34 +25,41 @@ async function candidates(db, sender, now, scan) {
   return results;
 }
 
-// tina and tia share the general pool: first mails split by id parity; follow-ups go only to the FIRST sender.
+// tina and tia share the hr_admin_india pool: first mails split by id parity; follow-ups go only to the FIRST sender.
 const mine = (c, sender, verdict) => {
   if (verdict.mode === 'followup') return c.sender === sender;
   if (sender === 'tina' || sender === 'tia') return (c.id % 2 === 0) === (sender === 'tina');
   return true;
 };
 
-/** Plan (and, only when SEND_ENABLED=1, reserve + send) today's batch for one sender. `batch` never contains addresses. */
+/** Plan (and, only when live, reserve + send) today's batch for one sender. `batch` never contains addresses. */
 export async function runSender(db, env, { sender, now, limit, mailer } = {}) {
   if (!SEND_SENDERS.includes(sender)) return { error: 'bad_sender', status: 400 };
-  const live = env.SEND_ENABLED === '1';
-  const cap = capFor(env);
+  const cfg = senderConfig(env, sender);
+  const globalOn = env.SEND_ENABLED === '1';
+  const live = globalOn && (cfg.enabled || cfg._bad_json); // unreadable config under a global "1" fails closed, never silently dry-runs
+  const cap = cfg.cap;
   const used = await usedToday(db, sender, now);
   const room = Math.max(0, Math.min(cap - used, Number.isInteger(limit) && limit > 0 ? limit : cap));
-  const out = { sender, mode: live ? 'live' : 'dry_run', cap, used_today: used, batch: [], skipped: {} };
+  const out = { sender, mode: live ? 'live' : 'dry_run', provider: cfg.provider, cap, used_today: used, batch: [], skipped: {} };
+  if (globalOn && !cfg.enabled) out.note = 'sender_disabled';
   const skip = (r) => { out.skipped[r] = (out.skipped[r] || 0) + 1; };
-  if (live && !mailer) return { error: 'no_mailer', status: 500 };
-  if (live && !env.SEND_DOMAIN) return { error: 'send_domain_missing', status: 500 };
+  let send = mailer;
+  if (live) {
+    const problems = liveProblems(env, cfg);
+    if (problems.length) return { error: 'sender_config_invalid', problems, status: 409 }; // fail closed, nothing reserved
+    send = send || makeCloudflareMailer(env);
+  }
   if (room === 0) return { ...out, note: 'cap_reached' };
-  for (const c of await candidates(db, sender, now, room * 20 + 50)) {
+  const url = env[cfg.url_env];
+  for (const c of await candidates(db, cfg.segments, now, room * 20 + 50)) {
     if (out.batch.length >= room) break;
     const v = canSend(c, sender, now);
     if (!v.ok || !mine(c, sender, v)) { skip(v.ok ? 'other_sender' : v.reason); continue; }
-    const product = c.product || SEGMENT_PRODUCT[c.segment];
-    const url = env[PRODUCT_URL_ENV[product]];
-    const mail = renderMail({ sender, product, mode: v.mode, name: c.name, url });
+    const mail = renderMail({ sender, mode: v.mode, name: c.name, url });
     if (!mail) { skip('no_template_or_url'); continue; }
-    if (!validateMail({ sender, product, ...mail, mode: v.mode }).ok) { skip('template_invalid'); continue; }
+    const product = cfg.product || c.product || 'custom';
+    if (!validateMail({ sender, product: cfg.product || c.product, ...mail, mode: v.mode }).ok) { skip('template_invalid'); continue; }
     const item = { contact_id: c.id, mode: v.mode, product, subject: mail.subject };
     if (!live) { out.batch.push({ ...item, action: 'would_send' }); continue; }
     if (await usedToday(db, sender, now) >= cap) { out.note = 'cap_reached'; break; } // a parallel run may have used the room
@@ -63,7 +69,7 @@ export async function runSender(db, env, { sender, now, limit, mailer } = {}) {
     const row = await db.prepare('SELECT id FROM sends WHERE contact_id=? ORDER BY id DESC LIMIT 1').bind(c.id).first();
     // 2) only now send; 3) mark the outcome. The lock stays either way: a failed attempt is never silently retried.
     try {
-      const m = await mailer({ from: `${sender}@${env.SEND_DOMAIN}`, to: c.email, subject: mail.subject, text: mail.body });
+      const m = await send({ from: cfg.from, to: c.email, subject: mail.subject, text: mail.body });
       await db.prepare('UPDATE sends SET provider_id=? WHERE id=?').bind(m?.provider_id ?? null, row.id).run();
       out.batch.push({ ...item, action: 'sent' });
     } catch {
