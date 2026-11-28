@@ -56,3 +56,11 @@ Seed: 20 activities, 8 rules (owner sources/dates), 20 timetable rows (time slot
 - Secrets: every JSON body on every endpoint (except the login token itself) is scanned; anything that looks like a token, key, private key or "password: x" is refused with 422. Short plain passwords cannot be detected by patterns, so never type one into login_id, machine_profile or notes: store only the secret NAME and where it lives.
 - Login: after 5 failures an IP is blocked for 15 min (even with the right token). A flood from many IPs only refuses wrong tokens; the correct token always works from a non-blocked IP.
 - Known limits (accepted): logout clears the cookie only, a stolen cookie stays valid up to 14 days (rotate OWNER_TOKEN to log everyone out); schema_version rows are hand-maintained; soft-deleting a parent leaves its children. Before first deploy run `wrangler d1 migrations apply --local` once (audit gap).
+
+## v0.3.0: the daily sender (step 2, not deployed)
+`functions/_lib/sender.js` (selection, reservation, cap), `templates.js` (plain mails), `cf-email.js` (Cloudflare adapter), route `POST /api/send-run`. Tests: `test/sender.test.js`.
+- Dry-run unless `SEND_ENABLED === "1"` (exact string). Dry-run reserves nothing and sends nothing; the response never contains addresses.
+- Segment map: lisa=hoa_us, jia=ca_india, tina/tia=hr_admin_india, placement_india, other (split by contact id parity; a follow-up always goes to the contact's first sender).
+- Env for live use: SEND_ENABLED, SEND_DOMAIN, DAILY_CAP (1-50, default 10), URL_GAMES, URL_TOWNHALL, URL_DPDP, URL_RAJATSIR, CF_ACCOUNT_ID, CF_EMAIL_TOKEN (secret). A contact whose product url is unset is skipped.
+- Failed send: reservation stays (lock kept, row marked failed); never auto-retried. Decide a manual release rule with the owner before going live.
+- Open before first live run: confirm the Cloudflare Email REST path, sender domain verification, real product urls, follow-up wording, and that the cap is counted per UTC day.
