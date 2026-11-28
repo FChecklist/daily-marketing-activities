@@ -2,6 +2,8 @@
 import { verifySession, attemptLogin, clearCookie, authConfigured } from './auth.js';
 import * as S from './store.js';
 import * as R from './registry.js';
+import { runSender } from './sender.js';
+import { makeCloudflareMailer, sendEnabled } from './cf-email.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 export const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
@@ -64,6 +66,14 @@ export const ROUTES = [
     const r = await S.recordSend(c.env.DB, b, c.now);
     if (r.error) return fail(r);
     await S.audit(c.env.DB, c.now, 'owner', `send_${r.mode}_${r.result}`, null);
+    return json(r);
+  } },
+  { m: 'POST', p: '/api/send-run', h: async (c) => { // DRY-RUN unless env.SEND_ENABLED === '1'
+    const b = await body(c.request);
+    if (!b) return json({ error: 'bad_json' }, 400);
+    const r = await runSender(c.env.DB, c.env, { sender: b.sender, now: c.now, limit: b.limit, mailer: sendEnabled(c.env) ? (c.mailer || makeCloudflareMailer(c.env)) : undefined });
+    if (r.error) return fail(r);
+    await S.audit(c.env.DB, c.now, 'owner', `send_run_${r.mode}_${r.sender}`, String(r.batch.length));
     return json(r);
   } },
   { m: 'GET', p: '/api/sends', h: async (c) => json({ rows: await S.listTable(c.env.DB, 'sends') }) },

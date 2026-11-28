@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 - 2026-11-28
+Step 2: the daily sender (NOT deployed, nothing sent).
+- POST /api/send-run {sender, limit?} picks today's eligible contacts for tina, tia, lisa (HOA USA, Townhall) or jia (CA firms India, DPDP), at most DAILY_CAP per sender per UTC day (default 10).
+- DRY-RUN by default. Real sending only when env SEND_ENABLED is exactly "1" (needs SEND_DOMAIN, URL_GAMES/TOWNHALL/DPDP/RAJATSIR, CF_ACCOUNT_ID, secret CF_EMAIL_TOKEN).
+- Reserve-before-send: recordSend (sets the 6-month lock) runs first; the mailer is called only if it said yes; a failed send keeps the lock and is marked failed.
+- Plain templates, one url, no unsubscribe line, checked by validateMail. Cloudflare Email adapter refuses unless the flag is "1".
+- Follow-ups only after a human reply and only from the first sender. tina and tia split the general pool by contact id.
+
 ## 0.2.1 - 2026-11-27
 Fixes from the independent audit of PR #1.
 - M1: the no-secrets guard now covers EVERY endpoint (contacts import, replies, sends, videos, blogs, posts, daily activity), not only the registry. Refused with 422; the response names the field path, never the value.
