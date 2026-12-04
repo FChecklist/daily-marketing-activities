@@ -2,7 +2,7 @@
 // No per-activity hard-coding. Secrets are refused everywhere (we store WHERE a secret lives, never the secret).
 import { isoDate } from './rules.js';
 
-const PRODUCT = ['games', 'townhall', 'dpdp', 'rajatsir', 'all'];
+const PRODUCT = ['games', 'townhall', 'dpdp', 'rajatsir', 'all', 'housie', 'bingo', 'luckydraw', 'hoa', 'rwa', 'projexa', 'lucifer', 'veda'];
 // column: [name, type, opts]  types: s string, i int, b 0/1, d iso date, j json notes, fk (int -> table), e enum
 const S = (name, o = {}) => [name, 's', o];
 const NOTES = ['notes_json', 'j', {}];

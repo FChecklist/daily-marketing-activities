@@ -1,4 +1,4 @@
-# KNOWLEDGE: dailymarketingactivities (v0.2.1, NOT deployed)
+# KNOWLEDGE: dailymarketingactivities (v0.4.1, NOT deployed)
 
 ## What it is
 One marketing engine on Cloudflare (free plan) that replaces the Google Sheet that froze at 3,142 rows: one D1 database `dailymarketing` (id in `wrangler.toml`), a Pages project `dailymarketingactivities` (-> dailymarketingactivities.pages.dev, created empty, no deployment yet), Pages Functions API under `/api`, and a plain static dashboard in `public/`. **Step 1 has no sending code.** Nothing leaves the system; mail templates and the sender come in step 2.
@@ -70,3 +70,7 @@ Seed: 20 activities, 8 rules (owner sources/dates), 20 timetable rows (time slot
 - Example: `SENDER_CONFIG={"tia":{"enabled":true},"lisa":{"from":"<address>","enabled":true}}` plus SEND_ENABLED=1. Nothing is live until both are set.
 - Classifier rules live in `classify.js` (domain / role / org / country evidence; India = country or .in domain). Heuristic, expect false positives; owner reviews counts before any apply step is built.
 - Send URL path for Cloudflare Email is still unconfirmed against the real service.
+
+## v0.4.1: brand products in the registry (not deployed)
+- `registry.js` PRODUCT (marketing_activities.product): games, townhall, dpdp, rajatsir, all, housie, bingo, luckydraw, hoa, rwa, projexa, lucifer, veda. Owner-approved 4 Dec 2026.
+- Still four products only for contacts/videos/blogs: `rules.js` PRODUCTS and the `product` CHECKs in `migrations/0001_init.sql` (contacts, videos, blogs). Widening those needs a new reviewed migration; none written.

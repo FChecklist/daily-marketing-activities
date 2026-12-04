@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 - 2026-12-04
+Owner-approved 4 Dec 2026. Not deployed.
+- Registry: marketing_activities.product now also accepts housie, bingo, luckydraw, hoa, rwa, projexa, lucifer, veda (existing games, townhall, dpdp, rajatsir, all kept). D1 already holds rows with some of these, which the Registry tab could not edit or create before.
+- The dashboard reads the list from /api/schema, so no separate UI list changed.
+- Not changed: the contacts/videos/blogs product lists (rules.js PRODUCTS and the CHECK constraints in migrations/0001_init.sql) stay games, townhall, dpdp, rajatsir. Widening them needs a reviewed DB migration.
+
 ## 0.4.0 - 2026-11-28
 Fixes the three blockers found at the 0.3.0 deploy. Not deployed; sending stays OFF.
 - Per-sender config (functions/_lib/config.js): from address, provider (cloudflare|google), product, daily cap (default 10) and an `enabled` flag for EACH sender; override with env SENDER_CONFIG (JSON). SEND_DOMAIN is gone. Live needs SEND_ENABLED exactly "1" AND that sender enabled:true. Missing from address, unknown provider, missing CF_ACCOUNT_ID / CF_EMAIL_TOKEN, missing product url, bad config JSON, domain mismatch: refused with the reason list (HTTP 409) BEFORE anything is reserved. tina (Google) is refused: no Google send adapter exists. lisa/jia from addresses are unknown and stay unset.

@@ -69,6 +69,18 @@ describe('generic CRUD', () => {
     expect((await call('POST', '/api/reg/timetable', { activity_id: id, cadence: 'daily', time_ist: '25:99' })).status).toBe(422);
     expect((await call('POST', '/api/reg/timetable', { activity_id: id, cadence: 'daily', time_ist: '09:30', days: 'daily' })).status).toBe(201);
   });
+  test('v0.4.1 brand products: bingo (and every new brand) accepted on create and edit; unknown product still refused', async () => {
+    const r = await call('POST', '/api/reg/marketing_activities', { key: 'bingo_daily', name: 'Bingo daily', product: 'bingo', channel: 'email' });
+    expect(r.status).toBe(201);
+    expect((await call('GET', '/api/reg/marketing_activities?product=bingo')).json.rows.map((x) => x.key)).toEqual(['bingo_daily']);
+    for (const p of ['housie', 'luckydraw', 'hoa', 'rwa', 'projexa', 'lucifer', 'veda', 'games', 'all'])
+      expect([p, (await call('POST', `/api/reg/marketing_activities/${r.json.id}`, { product: p })).status]).toEqual([p, 200]);
+    const bad = await call('POST', '/api/reg/marketing_activities', { key: 'xyz_one', name: 'X', product: 'xyz' });
+    expect(bad.status).toBe(422);
+    expect(bad.json.problems).toContain('product_bad_value');
+    expect((await call('POST', `/api/reg/marketing_activities/${r.json.id}`, { product: 'xyz' })).json.problems).toContain('product_bad_value');
+    expect((await call('GET', '/api/reg/marketing_activities?key=xyz_one')).json.rows.length).toBe(0);
+  });
   test('checklist per activity per day, items with evidence and done flag; one checklist per day', async () => {
     const id = await act();
     const cl = (await call('POST', '/api/reg/checklists', { activity_id: id, day: '2026-12-01' })).json.id;
